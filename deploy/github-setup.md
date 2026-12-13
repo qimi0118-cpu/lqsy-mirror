@@ -94,14 +94,19 @@ git push -u origin main
 | 项目 | 值 |
 |---|---|
 | 页面数 | 266 左右 |
-| 体积 | 约 4 MB |
+| 体积 | 约 4.3 MB |
 | 触发方式 | workflow_dispatch |
 
-最后一步 `npx netlify-cli deploy` 会打印一行：
+`发布到 Netlify` 那一步会打印：
 
 ```
-Deploy is live!  https://lqsy-wiki.netlify.app
+目标站点: lqsy-wiki  url=https://lqsy-wiki.netlify.app
+部署已创建: 66f3...  state=uploaded
+部署完成: https://lqsy-wiki.netlify.app
 ```
+
+> 发布不走 `netlify-cli`，而是 `deploy/deploy-netlify.py` 直接调 Netlify Deploy API
+> （一次 HTTP POST，约 5 秒）。好处是错误信息明确，不用在几百行 npm 输出里找原因。
 
 **然后自己打开 https://lqsy-wiki.netlify.app 看一眼**，确认内容在、搜索能用。
 
@@ -129,8 +134,14 @@ GitHub 的 cron 不精确，排到点后可能延迟 10–60 分钟，正常。�
 Secret 名字拼错，或加到了错误的仓库。重新检查第 3 步。
 
 **Q：报 `Site not found` / 401？**
-- 401 → token 过期或被删，重新生成一个。
-- Site not found → Site ID 填错，或 token 没有该站点所属 team 的权限。
+- **401 `Access Denied`** → token 无效：复制不全、已被删除，或建成了会过期的 token。
+  到 <https://app.netlify.com/user/applications#personal-access-tokens> 确认那条 token
+  状态是 **无有效期**，不是「即将到期」。
+- **404 `Not Found`** → Site ID 不对。注意两个坑：
+  1. **必须点页面上的复制图标**，手打/照抄容易把 `f` 看成 `1`（本项目就踩过，一个字符之差就是 404）。
+  2. 要的是 **Project ID**（36 位 UUID，页面上标注 “Also known as Site ID”），不是站点名 `lqsy-wiki`。
+- 拿不准时运行 `查询Netlify站点.cmd`（或 `python deploy/list-sites.py`），
+  它会用你的 token 列出所有站点及其真实 Site ID，不会泄露 token。
 
 **Q：报 `页面数异常（xxx < 150）`？**
 源站改版或抓取被限流。去看 `抓取源站` 那一步的日志；连续两次都这样就把日志发我。
