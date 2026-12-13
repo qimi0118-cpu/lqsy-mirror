@@ -50,18 +50,29 @@ def sha1(s):
 
 # 为 False 时忽略已有 API 缓存，强制向源站重新请求（更新镜像时用）
 CACHE_READ = True
+# 并发数：源站对短时间大量请求会限流，默认 2，可用环境变量 MIRROR_WORKERS 调整
+WORKERS = int(os.environ.get("MIRROR_WORKERS", "2"))
 
 
-def http_get(url, timeout=60, tries=4):
+def http_get(url, timeout=60, tries=5):
     last = None
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers=UA)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read()
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (429, 502, 503, 504):
+                ra = (e.headers or {}).get("Retry-After") if e.headers else None
+                wait = int(ra) if ra and str(ra).isdigit() else 2 ** i
+                wait = min(wait, 30)
+            else:
+                wait = 1.0 + i
+            time.sleep(wait)
         except Exception as e:  # noqa: BLE001
             last = e
-            time.sleep(1.2 * (i + 1))
+            time.sleep(1.5 * (i + 1))
     raise last
 
 
@@ -74,7 +85,17 @@ def api(**params):
         with open(p, encoding="utf-8") as f:
             return json.load(f)
     url = API + "?" + urllib.parse.urlencode(params)
-    data = json.loads(http_get(url).decode("utf-8"))
+    try:
+        raw = http_get(url)
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read()[:300].decode("utf-8", "ignore")
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(
+            f"源站返回 HTTP {e.code}：{url[:130]}\n响应片段: {body!r}") from e
+    data = json.loads(raw.decode("utf-8"))
     with open(p, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
     return data
@@ -157,7 +178,7 @@ def fetch_images(urls):
                 f.write(data)
         return u, "images/" + name
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         futs = {ex.submit(one, u): u for u in todo}
         for fut in as_completed(futs):
             try:
@@ -180,13 +201,13 @@ def cmd_fetch(reuse=False):
     print("[1/4] 取页面列表 …")
     titles = get_titles()
     redir_titles = get_redirect_titles()
-    print(f"      正文 {len(titles)} 页, 重定向 {len(redir_titles)} 页")
+    print(f"      正文 {len(titles)} 页, 重定向 {len(redir_titles)} 页, 并发 {WORKERS}")
     all_titles = titles + redir_titles
 
     print(f"[2/4] 拉取正文 …（{'复用缓存，只补缺页' if reuse else '强制刷新全部页面'}）")
     done = 0
     t0 = time.time()
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         futs = {ex.submit(fetch_page, t, reuse): t for t in all_titles}
         for fut in as_completed(futs):
             done += 1

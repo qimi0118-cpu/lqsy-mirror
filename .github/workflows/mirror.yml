@@ -35,7 +35,9 @@ jobs:
         run: pip install --quiet -r requirements.txt
 
       - name: 抓取源站
-        run: python mirror.py fetch
+        run: |
+          set -o pipefail
+          python mirror.py fetch 2>&1 | tee fetch.log
 
       - name: 生成静态站
         run: |
@@ -68,6 +70,7 @@ jobs:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
           NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
         run: |
+          set -o pipefail
           if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ -z "$NETLIFY_SITE_ID" ]; then
             echo "::error::缺少 NETLIFY_AUTH_TOKEN 或 NETLIFY_SITE_ID，请到 Settings → Secrets 里添加"
             exit 1
@@ -76,7 +79,7 @@ jobs:
             --dir=dist \
             --prod \
             --site "$NETLIFY_SITE_ID" \
-            --message "auto $(date -u +%Y-%m-%dT%H:%MZ)"
+            --message "auto $(date -u +%Y-%m-%dT%H:%MZ)" 2>&1 | tee deploy.log
 
       - name: 发布到 Cloudflare Pages（可选）
         if: env.CF_API_TOKEN != ''
@@ -93,6 +96,26 @@ jobs:
       - name: 线上冒烟测试
         continue-on-error: true
         run: python deploy/check-live.py https://lqsy-wiki.netlify.app
+
+      - name: 失败诊断
+        if: failure()
+        run: |
+          {
+            echo "### 失败诊断"
+            echo ""
+            echo "抓取日志末尾："
+            echo '```'
+            tail -n 40 fetch.log 2>/dev/null || echo "(没有 fetch.log，说明失败发生在抓取之前)"
+            echo '```'
+            echo ""
+            echo "发布日志末尾："
+            echo '```'
+            tail -n 40 deploy.log 2>/dev/null || echo "(没有 deploy.log，说明失败发生在发布之前)"
+            echo '```'
+            echo ""
+            echo "- Python: $(python -V 2>&1)"
+            echo "- 已生成页面: $(find dist -maxdepth 1 -name '*.html' 2>/dev/null | wc -l)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写汇总
         if: always()
