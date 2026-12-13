@@ -1,0 +1,120 @@
+name: 镜像自动更新
+
+# 每周一 01:00 UTC（北京时间 09:00）抓取一次；也可以在 Actions 页面手动点“Run workflow”
+on:
+  schedule:
+    - cron: "0 1 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mirror-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # 可选：配了 Cloudflare 的这两个 secret 就会额外发布一份，没配则自动跳过
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: pip install --quiet -r requirements.txt
+
+      - name: 抓取源站
+        run: python mirror.py fetch
+
+      - name: 生成静态站
+        run: |
+          rm -rf dist
+          python mirror.py build
+
+      - name: 安全检查（防止把空站发出去）
+        run: |
+          set -e
+          test -f dist/index.html || { echo "::error::没有生成 index.html"; exit 1; }
+          pages=$(find dist -maxdepth 1 -name '*.html' | wc -l)
+          echo "生成了 $pages 个页面"
+          if [ "$pages" -lt 150 ]; then
+            echo "::error::页面数异常（$pages < 150），可能源站结构变了，中止发布"
+            exit 1
+          fi
+          if [ ! -s dist/search-index.json ]; then
+            echo "::error::搜索索引为空"; exit 1
+          fi
+          du -sh dist
+
+      - name: 链接自检
+        run: python check.py
+
+      - name: 打包
+        run: python deploy/make-zip.py
+
+      - name: 发布到 Netlify
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
+        run: |
+          if [ -z "$NETLIFY_AUTH_TOKEN" ] || [ -z "$NETLIFY_SITE_ID" ]; then
+            echo "::error::缺少 NETLIFY_AUTH_TOKEN 或 NETLIFY_SITE_ID，请到 Settings → Secrets 里添加"
+            exit 1
+          fi
+          npx --yes netlify-cli@latest deploy \
+            --dir=dist \
+            --prod \
+            --site "$NETLIFY_SITE_ID" \
+            --message "auto $(date -u +%Y-%m-%dT%H:%MZ)"
+
+      - name: 发布到 Cloudflare Pages（可选）
+        if: env.CF_API_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@latest pages deploy dist \
+            --project-name=lqsy-wiki \
+            --branch=main \
+            --commit-dirty=true
+
+      - name: 线上冒烟测试
+        continue-on-error: true
+        run: python deploy/check-live.py https://lqsy-wiki.netlify.app
+
+      - name: 写汇总
+        if: always()
+        run: |
+          {
+            echo "### 镜像更新结果"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "|---|---|"
+            echo "| 页面数 | $(find dist -maxdepth 1 -name '*.html' 2>/dev/null | wc -l) |"
+            echo "| 体积 | $(du -sh dist 2>/dev/null | cut -f1) |"
+            echo "| 触发方式 | ${{ github.event_name }} |"
+            echo "| 时间 | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 记录运行时间（避免 60 天无活动导致定时任务被自动停用）
+        if: always() && github.event_name == 'schedule'
+        continue-on-error: true
+        run: |
+          echo "$(date -u '+%Y-%m-%d %H:%M UTC') 自动更新" >> .mirror-last-run
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .mirror-last-run
+          git commit -m "chore: 记录镜像更新时间 [skip ci]" || exit 0
+          git push

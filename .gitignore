@@ -1,0 +1,18 @@
+# 生成物（每次 CI 都会重建，不入库）
+dist/
+lqsy-wiki-mirror.zip
+
+# 抓取缓存（体积大，且每周全量重抓，不入库）
+cache/
+
+# 本地预览与截图
+preview/
+shots/
+probe_result.json
+deploy/site.tar.gz
+
+# 编辑器 / 系统
+.edge*/
+*.log
+.vscode/
+.idea/
