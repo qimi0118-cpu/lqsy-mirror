@@ -5,6 +5,10 @@ on:
   schedule:
     - cron: "0 1 * * 1"
   workflow_dispatch:
+  # 手动更新：改动 .mirror-trigger 并推送，即可让本工作流立刻跑一次
+  push:
+    paths:
+      - ".mirror-trigger"
 
 permissions:
   contents: write
